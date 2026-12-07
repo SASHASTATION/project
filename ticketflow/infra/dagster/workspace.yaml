@@ -1,0 +1,5 @@
+load_from:
+  - python_module:
+      module_name: app.definitions
+      working_directory: /srv
+      location_name: ticketflow

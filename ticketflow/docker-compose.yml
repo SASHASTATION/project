@@ -1,0 +1,204 @@
+name: ticketflow
+
+x-app: &app
+  image: ticketflow-local:1.0
+  build: .
+  restart: unless-stopped
+  environment: &env
+    DATABASE_URL: postgresql://ticketflow:${POSTGRES_PASSWORD:-ticketflow}@postgres:5432/ticketflow
+    AMQP_URL: amqp://ticketflow:${RABBITMQ_PASSWORD:-ticketflow}@rabbitmq:5672/%2F
+    MODEL_DIR: /var/models
+    LOG_DIR: /var/log/ticketflow
+    CONFIDENCE_THRESHOLD: ${CONFIDENCE_THRESHOLD:-0.60}
+    MIN_MACRO_F1: ${MIN_MACRO_F1:-0.75}
+    DAGSTER_HOME: /srv/infra/dagster
+    DAGSTER_PG_URL: postgresql://ticketflow:${POSTGRES_PASSWORD:-ticketflow}@postgres:5432/dagster
+  volumes:
+    - models:/var/models
+    - logs:/var/log/ticketflow
+  depends_on:
+    bootstrap:
+      condition: service_completed_successfully
+    rabbitmq:
+      condition: service_healthy
+  logging: &logging
+    driver: json-file
+    options:
+      max-size: "10m"
+      max-file: "3"
+
+services:
+  postgres:
+    image: postgres:16.9-bookworm
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ticketflow
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-ticketflow}
+      POSTGRES_DB: ticketflow
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./infra/postgres/init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
+    healthcheck:
+      test: [CMD-SHELL, "pg_isready -U ticketflow -d ticketflow"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+    logging: *logging
+
+  rabbitmq:
+    image: rabbitmq:4.1.0-management
+    hostname: rabbitmq
+    restart: unless-stopped
+    environment:
+      RABBITMQ_DEFAULT_USER: ticketflow
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:-ticketflow}
+    ports:
+      - "127.0.0.1:15672:15672"
+    volumes:
+      - rabbitmq_data:/var/lib/rabbitmq
+    healthcheck:
+      test: [CMD, rabbitmq-diagnostics, -q, ping]
+      interval: 10s
+      timeout: 10s
+      retries: 30
+    logging: *logging
+
+  bootstrap:
+    <<: *app
+    restart: "no"
+    command: [python, -m, app.bootstrap]
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  api:
+    <<: *app
+    command: [uvicorn, app.api:app, --host, 0.0.0.0, --port, "8000"]
+    ports:
+      - "127.0.0.1:8000:8000"
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://localhost:8000/readyz', timeout=5)"]
+      interval: 10s
+      timeout: 7s
+      start_period: 30s
+      retries: 12
+
+  dispatcher:
+    <<: *app
+    command: [python, -m, app.dispatcher]
+    healthcheck:
+      test: [CMD, python, -m, app.health, dispatcher]
+      interval: 15s
+      timeout: 7s
+      start_period: 30s
+      retries: 10
+
+  worker:
+    <<: *app
+    command: [python, -m, app.worker]
+    healthcheck:
+      test: [CMD, python, -m, app.health, inference-worker]
+      interval: 15s
+      timeout: 7s
+      start_period: 30s
+      retries: 10
+
+  trainer:
+    <<: *app
+    command: [python, -m, app.worker]
+    environment:
+      <<: *env
+      WORKER_KIND: training
+    healthcheck:
+      test: [CMD, python, -m, app.health, training-worker]
+      interval: 15s
+      timeout: 7s
+      start_period: 30s
+      retries: 10
+
+  ui:
+    <<: *app
+    command: [streamlit, run, app/ui.py, --server.address=0.0.0.0, --server.port=8501, --browser.gatherUsageStats=false]
+    environment:
+      <<: *env
+      API_URL: http://api:8000
+    ports:
+      - "127.0.0.1:8501:8501"
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://localhost:8501/_stcore/health', timeout=5)"]
+      interval: 15s
+      timeout: 7s
+      start_period: 20s
+      retries: 10
+
+  dagster-webserver:
+    <<: *app
+    command: [dagster-webserver, -h, 0.0.0.0, -p, "3000", -w, /srv/infra/dagster/workspace.yaml]
+    ports:
+      - "127.0.0.1:3001:3000"
+    volumes:
+      - models:/var/models
+      - logs:/var/log/ticketflow
+      - dagster_data:/var/dagster
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://localhost:3000', timeout=5)"]
+      interval: 20s
+      timeout: 7s
+      start_period: 60s
+      retries: 10
+
+  dagster-daemon:
+    <<: *app
+    command: [dagster-daemon, run, -w, /srv/infra/dagster/workspace.yaml]
+    volumes:
+      - models:/var/models
+      - logs:/var/log/ticketflow
+      - dagster_data:/var/dagster
+    depends_on:
+      bootstrap:
+        condition: service_completed_successfully
+      dagster-webserver:
+        condition: service_healthy
+    healthcheck:
+      test: [CMD, dagster-daemon, liveness-check]
+      interval: 30s
+      timeout: 20s
+      start_period: 90s
+      retries: 10
+
+  grafana:
+    image: grafana/grafana:12.0.2
+    restart: unless-stopped
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:-admin}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/ticketflow.json
+    ports:
+      - "127.0.0.1:3000:3000"
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./infra/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./infra/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    depends_on:
+      bootstrap:
+        condition: service_completed_successfully
+    healthcheck:
+      test: [CMD-SHELL, "wget -q -O /dev/null http://localhost:3000/api/health"]
+      interval: 15s
+      timeout: 7s
+      retries: 20
+    logging: *logging
+
+volumes:
+  postgres_data:
+  rabbitmq_data:
+  models:
+  logs:
+  dagster_data:
+  grafana_data:

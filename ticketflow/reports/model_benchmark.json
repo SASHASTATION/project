@@ -1,0 +1,9 @@
+{
+  "iterations": 1000,
+  "p50_ms": 1.1592250000376225,
+  "p95_ms": 1.7066668499296607,
+  "python": "3.12.16",
+  "platform": "x86_64",
+  "sklearn": "1.6.1",
+  "scope": "warm model.predict_proba only; excludes database, broker and HTTP"
+}

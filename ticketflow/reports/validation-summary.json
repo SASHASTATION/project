@@ -1,0 +1,24 @@
+{
+  "date": "2026-12-01",
+  "unit_tests": 8,
+  "combined_embedded_tests": 19,
+  "compose_config_validation": "passed with standalone Docker Compose v2.36.2 CLI",
+  "ruff": "passed",
+  "pdf": "1 A4 page, rendered and visually inspected",
+  "sql_backend": "PGlite 0.3.7 (embedded PostgreSQL in WebAssembly), connection adapter",
+  "not_executed": [
+    "Docker build/up",
+    "native PostgreSQL network driver integration",
+    "real RabbitMQ AMQP flow",
+    "Grafana browser rendering"
+  ],
+  "model_benchmark": {
+    "iterations": 1000,
+    "p50_ms": 1.1592250000376225,
+    "p95_ms": 1.7066668499296607,
+    "python": "3.12.16",
+    "platform": "x86_64",
+    "sklearn": "1.6.1",
+    "scope": "warm model.predict_proba only; excludes database, broker and HTTP"
+  }
+}
